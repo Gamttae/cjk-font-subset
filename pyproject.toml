@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cjk-font-subset"
+version = "0.1.0"
+description = "Lightweight CLI to trim CJK/Korean web fonts to used glyphs"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Tae-kyung" }]
+keywords = ["font", "fonts", "subset", "subsetting", "cjk", "korean", "hangul", "woff2", "webfont"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Multimedia :: Graphics :: Editors :: Vector-Based",
+    "Topic :: Text Processing :: Fonts",
+    "Topic :: Software Development :: Build Tools",
+    "Typing :: Typed",
+]
+dependencies = ["fonttools>=4.40"]
+
+[project.optional-dependencies]
+woff2 = ["brotli>=1.0"]
+test = ["brotli>=1.0"]
+
+[project.scripts]
+cjk-subset = "cjk_font_subset.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Gamttae/cjk-font-subset"
+Issues = "https://github.com/Gamttae/cjk-font-subset/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cjk_font_subset = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP", "RUF"]
