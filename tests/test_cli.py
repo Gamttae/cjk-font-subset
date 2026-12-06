@@ -85,12 +85,17 @@ def make_site(root: Path) -> None:
     )
     (root / "src" / "app.ts").write_text("export const title = '게임 시작';\n", encoding="utf-8")
     (root / "src" / "notes.md").write_text("# Notes\n콘솔 게임\n", encoding="utf-8")
+    # Source extensions a game project may use instead of JS/TS.
+    (root / "src" / "level.py").write_text("TITLE = '보스전'\n", encoding="utf-8")
+    (root / "src" / "hud.lua").write_text('label = "체력"\n', encoding="utf-8")
+    (root / "src" / "Menu.vue").write_text("<template>설정</template>\n", encoding="utf-8")
+    (root / "src" / "Score.svelte").write_text("<p>점수</p>\n", encoding="utf-8")
     # Should be skipped by the default directory filter.
     (root / "node_modules" / "left-pad" / "index.js").write_text("module.exports = 'ZZZ';\n")
     (root / ".git" / "config").write_text("[core]\n\trepositoryformatversion = 0\n")
     (root / "build" / "bundle.js").write_text("var qqq = 1;\n")
-    # Not one of the default extensions.
-    (root / "tool.py").write_text("QUIET = 1\n", encoding="utf-8")
+    # Not one of the default extensions (Ruby is not a web/game source here).
+    (root / "tool.rb").write_text("QUIET = 1\n", encoding="utf-8")
 
 
 class KSX1001Tests(unittest.TestCase):
@@ -116,6 +121,10 @@ class CharacterCollectionTests(unittest.TestCase):
         self.assertEqual(cli.normalize_extensions([".py,PY, .lua"]), (".py", ".lua"))
         self.assertEqual(cli.normalize_extensions(["html"]), (".html",))
 
+    def test_default_extensions_cover_script_and_component_sources(self) -> None:
+        for suffix in (".py", ".lua", ".vue", ".svelte"):
+            self.assertIn(suffix, cli.DEFAULT_EXTENSIONS)
+
     def test_scan_skips_dependency_and_build_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -126,10 +135,14 @@ class CharacterCollectionTests(unittest.TestCase):
             names = {path.name for path in files}
             self.assertIn("index.html", names)
             self.assertIn("app.ts", names)
+            self.assertIn("level.py", names)
+            self.assertIn("hud.lua", names)
+            self.assertIn("Menu.vue", names)
+            self.assertIn("Score.svelte", names)
             self.assertNotIn("index.js", names)  # node_modules
             self.assertNotIn("config", names)  # .git
             self.assertNotIn("bundle.js", names)  # build
-            self.assertNotIn("tool.py", names)  # extension filter
+            self.assertNotIn("tool.rb", names)  # extension filter
 
             text, _ = cli.read_text(root / "index.html")
             self.assertIn("안녕하세요", text)
@@ -372,6 +385,77 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("files", output)
 
+    def test_strict_exits_3_when_a_requested_character_is_missing(self) -> None:
+        # Only "한" is used, and only 힣 is missing from the font, so the message names it.
+        source = self.root / "one" / "one.txt"
+        source.parent.mkdir()
+        source.write_text("한", encoding="utf-8")
+        code, output, err = self.run_cli(
+            str(self.font_path), str(source), "--no-ascii", "--extra", "힣", "--strict"
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("--strict", err)
+        self.assertIn("힣", err)
+        # The font is still written: the report is useful, the exit code is the signal.
+        self.assertIn("Wrote", output)
+
+    def test_strict_exits_0_when_every_character_is_present(self) -> None:
+        source = self.root / "one" / "one.txt"
+        source.parent.mkdir()
+        source.write_text("한", encoding="utf-8")
+        code, output, err = self.run_cli(
+            str(self.font_path), str(source), "--no-ascii", "--extra", "한", "--strict"
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("Wrote", output)
+
+    def test_css_prints_font_face_with_unicode_range(self) -> None:
+        code, output, err = self.run_cli(
+            str(self.font_path),
+            str(self.root / "src"),
+            "-o",
+            str(self.root / "app.woff2"),
+            "--flavor",
+            "woff2",
+            "--css",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("@font-face", output)
+        self.assertIn('font-family: "app"', output)
+        self.assertIn('url("app.woff2") format("woff2")', output)
+        self.assertIn("unicode-range: U+", output)
+
+    def test_css_flag_writes_a_stylesheet(self) -> None:
+        css_path = self.root / "dist" / "fonts.css"
+        code, output, err = self.run_cli(
+            str(self.font_path), str(self.root / "src"), "--css", str(css_path)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(css_path.is_file())
+        text = css_path.read_text(encoding="utf-8")
+        self.assertIn("@font-face", text)
+        self.assertIn('font-family: "TestSans.subset"', text)
+        self.assertIn("unicode-range: U+", text)
+        self.assertIn(f"Wrote {css_path}", output)
+
+    def test_css_unicode_range_lists_only_present_characters(self) -> None:
+        source = self.root / "one" / "one.txt"
+        source.parent.mkdir()
+        source.write_text("한", encoding="utf-8")
+        css_path = self.root / "only.css"
+        code, _, err = self.run_cli(
+            str(self.font_path),
+            str(source),
+            "--no-ascii",
+            "--extra",
+            "힣",
+            "--css",
+            str(css_path),
+        )
+        self.assertEqual(code, 0, err)
+        # 힣 is requested but not in the font, so it must not be advertised to the browser.
+        self.assertNotIn("U+D7A3", css_path.read_text(encoding="utf-8"))
+
 
 class ReportTests(unittest.TestCase):
     def test_format_bytes(self) -> None:
@@ -382,6 +466,11 @@ class ReportTests(unittest.TestCase):
     def test_char_preview_truncates(self) -> None:
         self.assertEqual(cli.format_char_preview("가나다", limit=5), "가, 나, 다")
         self.assertEqual(cli.format_char_preview("가나다라", limit=2), "가, 나, ... (+2 more)")
+
+    def test_css_unicode_range_compresses_runs(self) -> None:
+        self.assertEqual(cli.css_unicode_range("AB가각힣"), "U+0041-0042, U+AC00-AC01, U+D7A3")
+        self.assertEqual(cli.css_unicode_range("A"), "U+0041")
+        self.assertEqual(cli.css_unicode_range(""), "")
 
 
 if __name__ == "__main__":

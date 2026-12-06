@@ -20,6 +20,10 @@ DEFAULT_EXTENSIONS: tuple[str, ...] = (
     ".jsx",
     ".ts",
     ".tsx",
+    ".vue",
+    ".svelte",
+    ".py",
+    ".lua",
     ".json",
     ".md",
     ".css",
@@ -31,6 +35,14 @@ DEFAULT_SKIP_DIRS: frozenset[str] = frozenset({"node_modules", ".git", "dist", "
 ASCII_PRINTABLE: str = "".join(chr(cp) for cp in range(0x20, 0x7F))
 
 FONT_SUFFIXES: tuple[str, ...] = (".ttf", ".otf", ".woff", ".woff2")
+
+#: Output suffix -> CSS ``format()`` hint for the ``@font-face`` snippet.
+CSS_FORMATS: dict[str, str] = {
+    ".woff2": "woff2",
+    ".woff": "woff",
+    ".ttf": "truetype",
+    ".otf": "opentype",
+}
 
 #: Output flavour name -> (fontTools flavour, output suffix). ``None`` means a plain sfnt.
 FLAVORS: dict[str, tuple[str | None, str | None]] = {
@@ -394,6 +406,70 @@ def print_summary(charset: Charset, stats: ScanStats, out=print) -> None:
     out("                " + " | ".join(parts))
 
 
+def css_unicode_range(chars: Iterable[str]) -> str:
+    """Compress code points into an ``@font-face`` ``unicode-range`` value.
+
+    Consecutive code points collapse into ``U+AC00-AC1F``; single points stay
+    ``U+0041``. The value is what tells a browser which characters it may use
+    this file for, so a subset font is only downloaded when the page needs it.
+    """
+    codepoints = sorted({ord(char) for char in chars})
+    if not codepoints:
+        return ""
+
+    ranges: list[tuple[int, int]] = []
+    start = previous = codepoints[0]
+    for point in codepoints[1:]:
+        if point == previous + 1:
+            previous = point
+            continue
+        ranges.append((start, previous))
+        start = previous = point
+    ranges.append((start, previous))
+
+    parts: list[str] = []
+    for first, last in ranges:
+        if first == last:
+            parts.append(f"U+{first:04X}")
+        else:
+            parts.append(f"U+{first:04X}-{last:04X}")
+    return ", ".join(parts)
+
+
+def build_font_face_css(
+    output_path: Path,
+    chars: Iterable[str],
+    *,
+    family: str | None = None,
+    font_display: str = "swap",
+) -> str:
+    """Build an ``@font-face`` rule for the font just written.
+
+    ``family`` defaults to the output file's stem, so ``-o dist/app.woff2``
+    yields ``font-family: "app"``. The ``unicode-range`` lists the characters the
+    subset actually contains, which lets the browser skip the download for text
+    outside it.
+    """
+    family = family or output_path.stem
+    suffix = output_path.suffix.lower()
+    format_hint = CSS_FORMATS.get(suffix)
+    source = f'url("{output_path.name}")'
+    if format_hint:
+        source += f' format("{format_hint}")'
+
+    lines = [
+        "@font-face {",
+        f'  font-family: "{family}";',
+        f"  src: {source};",
+        f"  font-display: {font_display};",
+    ]
+    unicode_range = css_unicode_range(chars)
+    if unicode_range:
+        lines.append(f"  unicode-range: {unicode_range};")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
 def print_report(report: SubsetReport, out=print) -> None:
     out(f"  glyphs        {report.glyphs_before:,} -> {report.glyphs_after:,}")
     out(
@@ -434,6 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  cjk-subset Pretendard-Regular.ttf src/ public/ -o dist/app.woff2 --flavor woff2\n"
             "  cjk-subset NotoSansKR.otf src/ --ksx1001 --extra '★☆'\n"
             "  cjk-subset MyFont.ttf --ksx1001 -o MyFont.subset.ttf --ext .html,.ts\n"
+            "  cjk-subset MyFont.ttf src/ --strict --css dist/font.css\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -488,6 +565,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="DIR",
         help="extra directory names to skip while scanning (repeatable)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit non-zero (3) when any requested character is missing from the font",
+    )
+    parser.add_argument(
+        "--css",
+        nargs="?",
+        const="-",
+        metavar="FILE",
+        help="emit an @font-face snippet for the output font; omit FILE to print it",
     )
     parser.add_argument(
         "--dry-run",
@@ -580,6 +669,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         out(f"Would subset {font_path} -> {output_path} ({args.flavor})")
         out(f"  requested characters: {len(charset):,}")
         out("  dry run: no font written")
+        if args.css is not None:
+            out("  dry run: no CSS written")
         return 0
 
     out("")
@@ -593,6 +684,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     print_report(report, out=out)
     out("")
     out(f"Wrote {report.output_path}")
+
+    present_chars = set(charset.chars) - set(report.missing)
+    if args.css is not None:
+        snippet = build_font_face_css(report.output_path, present_chars)
+        if args.css == "-":
+            print("")
+            print(snippet, end="")
+        else:
+            css_path = Path(args.css)
+            css_path.parent.mkdir(parents=True, exist_ok=True)
+            css_path.write_text(snippet, encoding="utf-8")
+            out(f"Wrote {css_path}")
+
+    if args.strict and report.missing:
+        print(
+            f"cjk-subset: error: --strict: {len(report.missing):,} of {report.requested:,} "
+            f"requested characters are not in {font_path.name}: "
+            f"{format_char_preview(report.missing)}",
+            file=sys.stderr,
+        )
+        return 3
     return 0
 
 
